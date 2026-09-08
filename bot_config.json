@@ -1,0 +1,10 @@
+{
+  "threshold": 0.3,
+  "notification_cooldown": 0,
+  "predictor_models": {
+    "none": "reply_prediction/models/none",
+    "msgcount": "reply_prediction/models/msgcount",
+    "time": "reply_prediction/models/time"
+  },
+  "adapter_path": "output/reply-anchored-max-fit/model/adapter"
+}

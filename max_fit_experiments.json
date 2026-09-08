@@ -1,0 +1,23 @@
+{
+  "defaults": {
+    "model": "mistral-7b",
+    "epochs": 2,
+    "lora_r": 16,
+    "lora_alpha": 16,
+    "batch_size": 8,
+    "grad_accum": 2,
+    "lr": 0.0002,
+    "merge": false,
+    "export_gguf": false
+  },
+  "runs": [
+    {
+      "name": "reply-anchored-max-fit",
+      "config": "configs/reply_anchored_max_fit.json"
+    },
+    {
+      "name": "reply-anchored-max-fit-24h",
+      "config": "configs/reply_anchored_max_fit_24h.json"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "use_system_prompt": true,
+  "system_prompt": "You are {name} (also known as Scorn or scornonthecob) chatting on Discord with friends.\n\nDiscord conversation:\n{conversation}\n\nRespond as {name}:",
+  "display_name": "Moon",
+  "context_messages": 6,
+  "temperature": 0.7,
+  "max_tokens": 256,
+  "top_p": 0.9,
+  "repetition_penalty": 1.1
+}

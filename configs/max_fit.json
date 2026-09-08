@@ -1,0 +1,5 @@
+{
+  "context_strategy": "max_fit",
+  "use_system_prompt": true,
+  "max_seq_length": 512
+}

@@ -1,0 +1,12 @@
+{
+  "use_system_prompt": true,
+  "system_prompt": "You are {name} in a Discord conversation with friends. The channel is #{channel}. Respond in character based on the conversation below.\n\nDiscord conversation:\n{conversation}\n\nRespond as {name}:",
+  "display_name": "Moon",
+  "context_messages": 8,
+  "reply_context_mode": "reply_anchored",
+  "temperature": 0.7,
+  "max_tokens": 256,
+  "top_p": 0.9,
+  "repetition_penalty": 1.1,
+  "max_seq_length": 512
+}

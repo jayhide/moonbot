@@ -1,0 +1,52 @@
+# Discord exports (contain private messages)
+exports/
+
+# Processed output
+output/
+outputs/
+
+# Reply prediction artifacts
+reply_prediction/models/
+reply_prediction/features/
+
+# Discord tokens & secrets
+*.token
+token.txt
+.env
+.env.*
+!.env.example
+
+# Training/experiment logs (contain verbatim Discord messages)
+*.log
+
+# Unsloth build cache (vendored library code)
+unsloth_compiled_cache/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+*.so
+.eggs/
+*.egg-info/
+*.egg
+
+# Virtual environments
+venv/
+env/
+.venv/
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Webapp build artifacts
+webapp/node_modules/
+webapp/dist/
+
+# OS
+.DS_Store
+Thumbs.db

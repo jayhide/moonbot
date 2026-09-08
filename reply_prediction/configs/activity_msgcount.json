@@ -1,0 +1,5 @@
+{
+  "activity_features": "message_count",
+  "msgs_since_cap": 20,
+  "recent_active_window": 1800
+}

@@ -1,0 +1,35 @@
+{
+  "defaults": {
+    "model": "mistral-7b",
+    "epochs": 2,
+    "lora_r": 16,
+    "lora_alpha": 16,
+    "batch_size": 4,
+    "grad_accum": 4,
+    "lr": 0.0002,
+    "merge": false,
+    "export_gguf": false
+  },
+  "runs": [
+    {
+      "name": "burst30-nextsep",
+      "config": "configs/reply_anchored_max_fit_burst30_nextsep.json"
+    },
+    {
+      "name": "burst60-nextsep",
+      "config": "configs/reply_anchored_max_fit_burst60_nextsep.json"
+    },
+    {
+      "name": "burst120-nextsep",
+      "config": "configs/reply_anchored_max_fit_burst120_nextsep.json"
+    },
+    {
+      "name": "burst300-nextsep",
+      "config": "configs/reply_anchored_max_fit_burst300_nextsep.json"
+    },
+    {
+      "name": "burst600-nextsep",
+      "config": "configs/reply_anchored_max_fit_burst600_nextsep.json"
+    }
+  ]
+}

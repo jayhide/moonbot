@@ -1,0 +1,11 @@
+{
+  "use_system_prompt": false,
+  "system_prompt": "",
+  "display_name": "Moon",
+  "context_messages": 6,
+  "temperature": 0.7,
+  "max_tokens": 256,
+  "top_p": 0.9,
+  "repetition_penalty": 1.1,
+  "max_seq_length": 512
+}

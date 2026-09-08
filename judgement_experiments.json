@@ -1,0 +1,27 @@
+{
+  "defaults": {
+    "model": "mistral-7b",
+    "epochs": 2,
+    "lora_r": 16,
+    "lora_alpha": 16,
+    "batch_size": 4,
+    "grad_accum": 4,
+    "lr": 0.0002,
+    "merge": false,
+    "export_gguf": false
+  },
+  "runs": [
+    {
+      "name": "judge-no-filter",
+      "config": "configs/reply_anchored_max_fit.json"
+    },
+    {
+      "name": "judge-min-score-2",
+      "config": "configs/reply_anchored_max_fit_judge_ms2.json"
+    },
+    {
+      "name": "judge-min-score-3",
+      "config": "configs/reply_anchored_max_fit_judge_ms3.json"
+    }
+  ]
+}

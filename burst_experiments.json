@@ -1,0 +1,23 @@
+{
+  "defaults": {
+    "model": "mistral-7b",
+    "epochs": 2,
+    "lora_r": 16,
+    "lora_alpha": 16,
+    "batch_size": 4,
+    "grad_accum": 4,
+    "lr": 0.0002,
+    "merge": false,
+    "export_gguf": false
+  },
+  "runs": [
+    {
+      "name": "burst120-hrsep",
+      "config": "configs/reply_anchored_max_fit_burst120_hrsep.json"
+    },
+    {
+      "name": "burst120-nextsep",
+      "config": "configs/reply_anchored_max_fit_burst120_nextsep.json"
+    }
+  ]
+}
