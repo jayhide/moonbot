@@ -163,7 +163,9 @@ Or edit `output/model_config.json` before training.
 Project-level settings:
 - `USER_ID` — Discord user ID to extract training data for. Read from the
   `MOONBOT_USER_ID` environment variable (or `.env`); never hardcoded, so the
-  repo stays free of personal identifiers. Use `require_user_id()` to fail
+  repo stays free of personal identifiers. The raw exports and every artifact
+  built from them contain other people's messages and must never be committed
+  (see the root `CLAUDE.md` "Data Privacy" section). Use `require_user_id()` to fail
   loudly when it is unset.
 - `load_dotenv()` — loads `.env` into `os.environ`; called at import time here
   and reused by `bot/config.py` for token loading.

@@ -222,15 +222,25 @@ Open `http://localhost:5173` to view the dashboard.
 - Reserve opus (main context) for synthesis, architectural decisions, and writing code.
 
 ## Data Privacy
-- **This repo is public. Never commit personal identifiers.** Discord user IDs and
-  tokens come from `.env` (`MOONBOT_USER_ID`, `MOONBOT_DISCORD_TOKEN`); see
-  `.env.example`. Do not hardcode a real user ID, server/guild ID, channel name, or
-  display name in tracked files — tests use synthetic values.
+- **This repo is public. Nothing belonging to other people in the Discord server may
+  ever be pushed.** The exports contain messages written by friends who have not
+  consented to publication. Their messages, usernames, display names, user IDs,
+  avatars, attachments, and anything derived from them (training samples, logs,
+  model outputs, evaluation transcripts, screenshots) must never appear in a
+  tracked file, commit, PR, issue, or commit message. This applies even to short
+  quotes used as examples — write synthetic ones instead.
+- **Never commit personal identifiers.** Discord user IDs and tokens come from
+  `.env` (`MOONBOT_USER_ID`, `MOONBOT_DISCORD_TOKEN`); see `.env.example`. Do not
+  hardcode a real user ID, server/guild ID, or channel name in tracked files —
+  tests use synthetic values. The repo owner's own display name and aliases (e.g.
+  in `configs/*.json`) are the one permitted exception; no one else's are.
 - **Training/experiment logs contain verbatim Discord messages.** `*.log`, `output/`,
-  `outputs/`, and `exports/` are gitignored. Check `git status` before `git add -A`.
+  `outputs/`, and `exports/` are gitignored. Check `git status` before `git add -A`,
+  and never bypass `.gitignore` with `git add -f` for those paths.
 - **Training data contains private Discord messages and must NEVER leave the local environment.** Do not upload training data, model outputs, or dataset artifacts to any cloud service (W&B, HuggingFace Hub, etc.).
 - W&B integration (`--wandb`) is permitted for logging **metrics and hyperparameters only**. Never enable dataset artifact logging or any feature that transmits training samples.
-- Do not push fine-tuned models to public registries — they may memorize and reproduce private messages.
+- Do not push fine-tuned models to public registries — they may memorize and reproduce private messages from other people.
+- **When in doubt, do not commit.** If a file might contain other people's messages or identifiers, leave it untracked and ask.
 
 ## Documentation
 - Keep CLAUDE.md files up-to-date with any major changes made to the codebase logic.

@@ -2,6 +2,13 @@
 
 Lightweight binary classifier that predicts whether the user would reply to a given Discord message. Gates when to invoke the expensive fine-tuned LLM.
 
+## Data Privacy
+
+This repo is public. Discord exports and everything derived from them (features,
+labels, logs, model outputs) contain messages and identifiers belonging to other
+people in the server. None of that may ever be committed or pushed. See the
+"Data Privacy" section of the root `CLAUDE.md` for the full rules.
+
 ## Architecture
 
 XGBoost on hand-crafted scalar features + sentence embeddings (`all-MiniLM-L6-v2`).
