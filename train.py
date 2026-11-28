@@ -15,6 +15,7 @@ import torch
 from transformers import TrainerCallback
 
 from pipeline.model_config import CONFIG_FILENAME, MODEL_CONFIGS, load_config, save_config
+from pipeline.sample import IGNORE_INDEX, extract_chat_messages, tokenize_for_sft
 
 
 @dataclass
@@ -32,7 +33,8 @@ class TrainingConfig:
     lr: float = 2e-4
     warmup_ratio: float = 0.03
     packing: bool = False
-    # Early stopping overrides — None means use model config defaults
+    # Model config overrides — None means use model_config.json defaults
+    completion_only_loss: Optional[bool] = None
     early_stopping_patience: Optional[int] = None
     eval_split: Optional[float] = None
     eval_steps: Optional[int] = None
@@ -47,6 +49,15 @@ class TrainingConfig:
     show_sample: bool = True
     resume_checkpoint: Optional[Path] = None
     unseen_eval_dir: Optional[str] = None  # Path to unseen exports dir
+
+    def __post_init__(self):
+        if self.packing:
+            raise ValueError(
+                "packing=True is currently disabled under Unsloth 2026.1 + TRL 0.24 "
+                "(Unsloth's packed token counter double-subtracts sequence boundaries "
+                "already masked by TRL, skewing loss/gradients, and unseen eval lacks "
+                "packed sequence metadata). Use packing=False."
+            )
 
 
 @dataclass
@@ -103,20 +114,12 @@ class GPUMonitorCallback(TrainerCallback):
 
 
 def format_sharegpt_to_prompt(example: dict, tokenizer) -> str:
-    """Convert ShareGPT format to model's chat template.
+    """Convert ShareGPT or ChatML format to model's chat template string.
 
-    The JSONL only has human/gpt turns (no system turn) — the system instruction
-    is already embedded in the human message by format_prompt().
+    The JSONL only has human/gpt (or user/assistant) turns — the system instruction
+    is already embedded in the user message by format_prompt().
     """
-    conversations = example["conversations"]
-
-    # Map human → user, gpt → assistant
-    messages = []
-    for turn in conversations:
-        if turn["from"] == "human":
-            messages.append({"role": "user", "content": turn["value"]})
-        elif turn["from"] == "gpt":
-            messages.append({"role": "assistant", "content": turn["value"]})
+    messages = extract_chat_messages(example)
 
     # Apply chat template
     return tokenizer.apply_chat_template(
@@ -126,10 +129,83 @@ def format_sharegpt_to_prompt(example: dict, tokenizer) -> str:
     )
 
 
-def load_training_data(data_path: Path, tokenizer, model_config):
-    """Load and format training data.
+def _tokenize_dataset(dataset, tokenizer, max_seq_length: int, completion_only_loss: bool = True):
+    """Tokenize a raw ShareGPT/ChatML HF dataset with optional response-only label masking.
+
+    Filters out any rows whose labels are entirely IGNORE_INDEX (-100) after
+    truncation to prevent NaN cross-entropy loss.
+    """
+    def tokenize_fn(example):
+        return tokenize_for_sft(
+            example,
+            tokenizer=tokenizer,
+            max_seq_length=max_seq_length,
+            completion_only_loss=completion_only_loss,
+        )
+
+    tokenized = dataset.map(tokenize_fn, remove_columns=dataset.column_names)
+
+    # Causal LM cross-entropy shifts labels left by 1 (labels[..., 1:]), so
+    # drop any row with zero valid shifted target tokens to prevent NaN loss.
+    pre_count = len(tokenized)
+    tokenized = tokenized.filter(
+        lambda ex: len(ex["labels"]) > 1
+        and any(lbl != IGNORE_INDEX for lbl in ex["labels"][1:])
+    )
+    dropped = pre_count - len(tokenized)
+    if dropped > 0:
+        print(f"  Warning: Dropped {dropped} sample(s) with zero valid target tokens")
+
+    return tokenized
+
+
+def _print_loss_mask_stats(dataset, completion_only_loss: bool) -> None:
+    """Print summary of masked vs. unmasked tokens in a tokenized dataset."""
+    if len(dataset) == 0:
+        return
+    total_tokens = 0
+    unmasked_tokens = 0
+    for row in dataset:
+        labels = row["labels"]
+        total_tokens += len(labels)
+        unmasked_tokens += sum(1 for lbl in labels if lbl != IGNORE_INDEX)
+    avg_total = total_tokens / len(dataset)
+    avg_unmasked = unmasked_tokens / len(dataset)
+    pct = (unmasked_tokens / total_tokens * 100) if total_tokens else 0.0
+    mode = "completion-only" if completion_only_loss else "full-sequence"
+    print(
+        f"Loss mode: {mode} "
+        f"(avg {avg_unmasked:.1f} / {avg_total:.1f} tokens trained per sample, {pct:.1f}%)"
+    )
+
+
+def _print_tokenized_sample(sample: dict, tokenizer) -> None:
+    """Display masked prompt vs. unmasked target response for a tokenized sample."""
+    input_ids = sample["input_ids"]
+    labels = sample["labels"]
+    masked_ids = [tid for tid, lbl in zip(input_ids, labels) if lbl == IGNORE_INDEX]
+    unmasked_ids = [tid for tid, lbl in zip(input_ids, labels) if lbl != IGNORE_INDEX]
+    target_label = "trained response tokens" if masked_ids else "trained tokens"
+    print(
+        f"\nSample training example "
+        f"({len(masked_ids)} masked prompt tokens, {len(unmasked_ids)} {target_label}):"
+    )
+    print("-" * 50)
+    if masked_ids:
+        print("[MASKED PROMPT (loss ignored)]")
+        print(tokenizer.decode(masked_ids, skip_special_tokens=False))
+        print("-" * 50)
+    print("[TRAINED TARGET (loss computed)]")
+    print(tokenizer.decode(unmasked_ids, skip_special_tokens=False))
+    print("-" * 50)
+
+
+def load_training_data(data_path: Path, tokenizer, model_config, completion_only_loss: bool = True):
+    """Load, tokenize, and split training data.
 
     Always holds out a validation set based on model_config.eval_split.
+    When completion_only_loss is True, prompt tokens are masked with -100 so
+    both training and evaluation loss reflect response tokens only.
 
     Returns:
         (train_dataset, eval_dataset)
@@ -142,11 +218,15 @@ def load_training_data(data_path: Path, tokenizer, model_config):
     dataset = load_dataset("json", data_files=str(data_path), split="train")
     print(f"Loaded {len(dataset)} samples")
 
-    # Format to prompts
-    def format_fn(example):
-        return {"text": format_sharegpt_to_prompt(example, tokenizer)}
-
-    dataset = dataset.map(format_fn, remove_columns=dataset.column_names)
+    dataset = _tokenize_dataset(
+        dataset,
+        tokenizer=tokenizer,
+        max_seq_length=model_config.max_seq_length,
+        completion_only_loss=completion_only_loss,
+    )
+    if len(dataset) == 0:
+        raise ValueError("No valid training samples remained after tokenization and filtering.")
+    _print_loss_mask_stats(dataset, completion_only_loss)
 
     # Always hold out a validation set
     split = dataset.train_test_split(test_size=model_config.eval_split, seed=42)
@@ -176,6 +256,7 @@ def run_unseen_eval(
     tokenizer,
     trainer,
     output_dir: Path,
+    completion_only_loss: bool = True,
 ) -> dict:
     """Run evaluation on unseen Discord exports using the already-trained model.
 
@@ -251,13 +332,17 @@ def run_unseen_eval(
         print("  Warning: No samples survived conversion")
         return {"unseen_eval_loss": None, "unseen_perplexity": None, "unseen_eval_samples": 0}
 
-    # Step 4: Load as HF dataset and format
+    # Step 4: Load as HF dataset and tokenize with matching loss masking
     dataset = load_dataset("json", data_files=str(unseen_jsonl_path), split="train")
-
-    def format_fn(example):
-        return {"text": format_sharegpt_to_prompt(example, tokenizer)}
-
-    unseen_dataset = dataset.map(format_fn, remove_columns=dataset.column_names)
+    unseen_dataset = _tokenize_dataset(
+        dataset,
+        tokenizer=tokenizer,
+        max_seq_length=model_config.max_seq_length,
+        completion_only_loss=completion_only_loss,
+    )
+    if len(unseen_dataset) == 0:
+        print("  Warning: No unseen samples remained after tokenization/filtering")
+        return {"unseen_eval_loss": None, "unseen_perplexity": None, "unseen_eval_samples": 0}
 
     # Step 5: Evaluate
     eval_results = trainer.evaluate(eval_dataset=unseen_dataset)
@@ -267,8 +352,55 @@ def run_unseen_eval(
     return {
         "unseen_eval_loss": unseen_loss,
         "unseen_perplexity": unseen_ppl,
-        "unseen_eval_samples": convert_stats["converted"],
+        "unseen_eval_samples": len(unseen_dataset),
     }
+
+
+def build_sft_trainer(
+    model,
+    tokenizer,
+    train_dataset,
+    eval_dataset,
+    training_args,
+    callbacks=None,
+):
+    """Construct SFTTrainer with exact, loss-masking-safe collation.
+
+    Always passes DataCollatorForSeq2Seq explicitly (for both completion-only
+    and full-sequence modes) to disable Unsloth's auto-padding_free wrapper.
+    Under Unsloth 2026.1 + TRL 0.24, TRL already masks sequence-start boundaries
+    (position_ids == 0) to -100 while Unsloth's _unsloth_get_batch_samples
+    unconditionally subtracts (N - 1) whenever packed_seq_lengths is present,
+    double-subtracting boundaries and inflating loss/gradients in both modes.
+    """
+    from transformers import DataCollatorForSeq2Seq
+    from trl import SFTTrainer
+
+    if getattr(training_args, "packing", False):
+        raise ValueError(
+            "packing=True is currently disabled under Unsloth 2026.1 + TRL 0.24 "
+            "(Unsloth's packed token counter double-subtracts sequence boundaries "
+            "already masked by TRL, skewing loss/gradients). Use packing=False."
+        )
+
+    if getattr(tokenizer, "pad_token", None) is None and getattr(tokenizer, "eos_token", None) is not None:
+        tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "right"
+    data_collator = DataCollatorForSeq2Seq(
+        tokenizer=tokenizer,
+        label_pad_token_id=IGNORE_INDEX,
+        padding=True,
+    )
+
+    return SFTTrainer(
+        model=model,
+        processing_class=tokenizer,
+        train_dataset=train_dataset,
+        eval_dataset=eval_dataset,
+        data_collator=data_collator,
+        args=training_args,
+        callbacks=callbacks,
+    )
 
 
 def run_training(config: TrainingConfig) -> TrainingResult:
@@ -282,7 +414,7 @@ def run_training(config: TrainingConfig) -> TrainingResult:
     """
     # Import heavy dependencies here so the module is safely importable
     from unsloth import FastLanguageModel
-    from trl import SFTTrainer, SFTConfig
+    from trl import SFTConfig
 
     try:
         # Validate paths
@@ -303,10 +435,14 @@ def run_training(config: TrainingConfig) -> TrainingResult:
         # Get model config
         model_cfg = MODEL_CONFIGS[config.model]
 
-        model_config = load_config(config.data.parent / CONFIG_FILENAME)
+        source_config_path = config.data.parent / CONFIG_FILENAME
+        model_config = load_config(source_config_path)
 
         # Apply CLI/queue overrides to model config so they're saved with the model
         has_overrides = False
+        if config.completion_only_loss is not None:
+            model_config.completion_only_loss = config.completion_only_loss
+            has_overrides = True
         if config.early_stopping_patience is not None:
             model_config.early_stopping_patience = config.early_stopping_patience
             has_overrides = True
@@ -317,11 +453,20 @@ def run_training(config: TrainingConfig) -> TrainingResult:
             model_config.eval_steps = config.eval_steps
             has_overrides = True
 
-        # Re-save model config with overrides so the copy to adapter dir is accurate
-        if has_overrides:
-            source_config_path = config.data.parent / CONFIG_FILENAME
+        # Ensure completion_only_loss is explicitly persisted in model_config.json
+        # even when training from a pre-existing config file that lacked the key.
+        needs_persist = has_overrides
+        if not needs_persist and source_config_path.exists():
+            with open(source_config_path, "r", encoding="utf-8") as f:
+                raw_cfg = json.load(f)
+            if "completion_only_loss" not in raw_cfg:
+                needs_persist = True
+
+        if needs_persist:
             save_config(model_config, source_config_path)
 
+        completion_only_loss = model_config.completion_only_loss
+        config_dict["completion_only_loss"] = completion_only_loss
         max_seq_length = model_config.max_seq_length
 
         print(f"\n=== Loading Model: {model_cfg['model_name']} ===")
@@ -355,14 +500,16 @@ def run_training(config: TrainingConfig) -> TrainingResult:
 
         # Load training data
         print(f"\n=== Loading Training Data ===")
-        dataset, eval_dataset = load_training_data(config.data, tokenizer, model_config)
+        dataset, eval_dataset = load_training_data(
+            config.data,
+            tokenizer,
+            model_config,
+            completion_only_loss=completion_only_loss,
+        )
 
         # Print sample
-        if config.show_sample:
-            print("\nSample training prompt:")
-            print("-" * 50)
-            print(dataset[0]["text"])
-            print("-" * 50)
+        if config.show_sample and len(dataset) > 0:
+            _print_tokenized_sample(dataset[0], tokenizer)
 
         # Configure training arguments
         print(f"\n=== Training Configuration ===")
@@ -370,6 +517,7 @@ def run_training(config: TrainingConfig) -> TrainingResult:
         print(f"Batch size: {config.batch_size} x {config.grad_accum} = {config.batch_size * config.grad_accum} effective")
         print(f"Learning rate: {config.lr}")
         print(f"Packing: {config.packing}")
+        print(f"Completion-only loss: {completion_only_loss}")
 
         # Eval schedule — always evaluate; early stopping is optional
         eval_steps = model_config.eval_steps
@@ -430,6 +578,8 @@ def run_training(config: TrainingConfig) -> TrainingResult:
                     "epochs": config.epochs,
                     "batch_size": config.batch_size * config.grad_accum,
                     "learning_rate": config.lr,
+                    "completion_only_loss": completion_only_loss,
+                    "packing": config.packing,
                 }
             )
 
@@ -442,12 +592,12 @@ def run_training(config: TrainingConfig) -> TrainingResult:
                 early_stopping_patience=model_config.early_stopping_patience,
             ))
 
-        trainer = SFTTrainer(
+        trainer = build_sft_trainer(
             model=model,
-            processing_class=tokenizer,
+            tokenizer=tokenizer,
             train_dataset=dataset,
             eval_dataset=eval_dataset,
-            args=training_args,
+            training_args=training_args,
             callbacks=callbacks,
         )
 
@@ -511,7 +661,12 @@ def run_training(config: TrainingConfig) -> TrainingResult:
         if config.unseen_eval_dir:
             print(f"\n=== Unseen Eval ({config.unseen_eval_dir}) ===")
             unseen_results = run_unseen_eval(
-                config.unseen_eval_dir, model_config, tokenizer, trainer, config.output_dir
+                config.unseen_eval_dir,
+                model_config,
+                tokenizer,
+                trainer,
+                config.output_dir,
+                completion_only_loss=completion_only_loss,
             )
             unseen_eval_loss = unseen_results["unseen_eval_loss"]
             unseen_perplexity_val = unseen_results["unseen_perplexity"]
@@ -661,7 +816,13 @@ def main():
     parser.add_argument("--grad-accum", type=int, default=4, help="Gradient accumulation steps")
     parser.add_argument("--lr", type=float, default=2e-4, help="Learning rate")
     parser.add_argument("--warmup-ratio", type=float, default=0.03, help="Warmup ratio")
-    parser.add_argument("--packing", action="store_true", help="Enable sequence packing for faster training")
+    parser.add_argument("--packing", action="store_true", help="Enable sequence packing (currently disabled under Unsloth 2026.1 + TRL 0.24)")
+    parser.add_argument(
+        "--completion-only-loss",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Compute loss strictly on assistant responses (default: from model config)",
+    )
 
     # Early stopping (defaults come from model config; CLI overrides)
     parser.add_argument("--early-stopping-patience", type=int, default=None,
@@ -720,6 +881,7 @@ def main():
         lr=args.lr,
         warmup_ratio=args.warmup_ratio,
         packing=args.packing,
+        completion_only_loss=args.completion_only_loss,
         early_stopping_patience=args.early_stopping_patience,
         eval_split=args.eval_split,
         eval_steps=args.eval_steps,

@@ -58,6 +58,7 @@ class ModelConfig:
 
     # Training settings
     max_seq_length: int = 512           # Max sequence length for tokenizer
+    completion_only_loss: bool = True   # Mask prompt tokens (-100) so loss is response-only
 
     # Model identity
     model_name: str = "mistral-7b"      # Key into train.MODEL_CONFIGS

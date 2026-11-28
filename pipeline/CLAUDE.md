@@ -54,6 +54,8 @@ Key data classes:
 Bridge functions:
 - `truncate_and_prepare(sample, model_config, tokenizer, max_seq_length, user_id=None) -> tuple[PreparedSample, int, bool]` — the **single entry point** for both training and inference. Iteratively drops context messages until the tokenized sample fits within the token limit. For inference samples (`response is None`), the effective limit is `max_seq_length - model_config.inference_headroom`, reserving space for generation. Training samples use the full `max_seq_length`. Returns `(prepared_sample, messages_dropped, still_over_limit)`.
 - `count_prepared_tokens(prepared, tokenizer) -> int` — counts tokens for a `PreparedSample` using `tokenizer.apply_chat_template()`.
+- `extract_chat_messages(example) -> list[dict]` — normalizes a ShareGPT (`conversations`) or ChatML (`messages`) record into `[{"role": ..., "content": ...}]` messages.
+- `tokenize_for_sft(example, tokenizer, max_seq_length, completion_only_loss=True) -> dict` — tokenizes a ShareGPT/ChatML example via `tokenizer.apply_chat_template(tokenize=True)` and returns `{"input_ids", "attention_mask", "labels"}`. When `completion_only_loss=True`, non-assistant tokens are masked with `IGNORE_INDEX` (`-100`) so cross-entropy loss is computed strictly on assistant response tokens (including EOS).
 - `_prepare_sample(sample, model_config, user_id=None)` — **internal**. Trims context to `model_config.context_messages`, formats via `formatting.py`, renders prompt via `model_config.render_prompt()`. Called by `truncate_and_prepare`; not for direct use by scripts. When context is empty after trimming, uses `"[conversation start]"` as fallback text.
 
 ### Staleness Filtering
@@ -99,6 +101,7 @@ Key constants:
   "min_score": 3,
   "model_name": "mistral-7b",
   "max_seq_length": 512,
+  "completion_only_loss": true,
   "inference_headroom": 0,
   "staleness_cutoff_minutes": 0,
   "temperature": 0.7,

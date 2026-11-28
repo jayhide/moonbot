@@ -89,34 +89,33 @@ def get_run_config(run: dict, defaults: dict) -> dict:
 def run_training(config: dict, output_dir: Path, dry_run: bool = False,
                  resume_checkpoint: Optional[Path] = None) -> TrainingResult:
     """Run training for a single queue entry."""
-    # Build TrainingConfig from queue config dict
-    training_config = TrainingConfig(
-        data=output_dir / "train.jsonl",
-        output_dir=output_dir / "model",
-    )
-
-    # Map queue config keys to TrainingConfig fields
+    # Map queue config keys to TrainingConfig fields so __post_init__ validates all overrides
     field_keys = [
         "model", "lora_r", "lora_alpha", "lora_dropout",
         "epochs", "batch_size", "grad_accum", "lr", "warmup_ratio",
-        "packing", "early_stopping_patience", "eval_split", "eval_steps",
+        "packing", "completion_only_loss",
+        "early_stopping_patience", "eval_split", "eval_steps",
         "merge", "export_gguf", "gguf_quant",
         "wandb", "wandb_project",  # W&B logs metrics only — never training data
         "unseen_eval_dir",
     ]
-    for key in field_keys:
-        if key in config:
-            setattr(training_config, key, config[key])
+    overrides = {key: config[key] for key in field_keys if key in config}
+    training_config = TrainingConfig(
+        data=output_dir / "train.jsonl",
+        output_dir=output_dir / "model",
+        show_sample=False,
+        resume_checkpoint=resume_checkpoint,
+        **overrides,
+    )
 
-    # Suppress per-run sample print; comparison is shown upfront
-    training_config.show_sample = False
-
-    if resume_checkpoint is not None:
-        training_config.resume_checkpoint = resume_checkpoint
-
+    col_str = (
+        f", completion_only_loss={training_config.completion_only_loss}"
+        if training_config.completion_only_loss is not None
+        else ""
+    )
     print(f"  Config: model={training_config.model}, epochs={training_config.epochs}, "
           f"lora_r={training_config.lora_r}, lora_alpha={training_config.lora_alpha}, "
-          f"packing={training_config.packing}")
+          f"packing={training_config.packing}{col_str}")
 
     if dry_run:
         return TrainingResult(success=True)

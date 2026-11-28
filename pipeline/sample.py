@@ -8,12 +8,15 @@ The bridge function truncate_and_prepare() converts between them using a ModelCo
 _prepare_sample() is internal — called by truncate_and_prepare, not for direct use.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timezone
 from typing import Optional
 
 from .formatting import format_context_messages, format_prompt
 from .model_config import ModelConfig
+
+IGNORE_INDEX = -100
 
 
 @dataclass
@@ -273,8 +276,10 @@ def _filter_stale_context(
 def count_prepared_tokens(prepared: PreparedSample, tokenizer) -> int:
     """Count tokens for a prepared sample using tokenizer.apply_chat_template."""
     messages = prepared.to_messages()
-    tokens = tokenizer.apply_chat_template(
-        messages, tokenize=True, add_generation_prompt=False
+    tokens = _as_token_id_list(
+        tokenizer.apply_chat_template(
+            messages, tokenize=True, add_generation_prompt=False
+        )
     )
     return len(tokens)
 
@@ -361,3 +366,209 @@ def truncate_and_prepare(
 
     still_over = token_count > effective_limit
     return prepared, dropped, still_over
+
+
+def _as_token_id_list(tokenized) -> list[int]:
+    """Normalize apply_chat_template(tokenize=True) output to a flat list[int]."""
+    if isinstance(tokenized, Mapping):
+        tokenized = tokenized["input_ids"]
+    if tokenized and isinstance(tokenized[0], list):
+        return list(tokenized[0])
+    return list(tokenized)
+
+
+def _common_prefix_len(seq_a: list[int], seq_b: list[int]) -> int:
+    """Return the length of the longest common prefix of two token ID lists."""
+    limit = min(len(seq_a), len(seq_b))
+    i = 0
+    while i < limit and seq_a[i] == seq_b[i]:
+        i += 1
+    return i
+
+
+def extract_chat_messages(example: dict) -> list[dict]:
+    """Convert a ShareGPT or ChatML training record into role/content messages.
+
+    Supports:
+    - ShareGPT: {"conversations": [{"from": "human"|"gpt"|"system", "value": ...}]}
+    - ChatML:   {"messages": [{"role": "user"|"assistant"|"system", "content": ...}]}
+    """
+    if example.get("messages") is not None:
+        messages = [
+            {"role": turn["role"], "content": turn["content"]}
+            for turn in example["messages"]
+        ]
+    elif example.get("conversations") is not None:
+        role_map = {
+            "system": "system",
+            "human": "user",
+            "user": "user",
+            "gpt": "assistant",
+            "assistant": "assistant",
+        }
+        messages = []
+        for turn in example["conversations"]:
+            role = role_map.get(turn["from"])
+            if role is None:
+                raise ValueError(f"Unknown ShareGPT role: {turn['from']!r}")
+            messages.append({"role": role, "content": turn["value"]})
+    else:
+        raise ValueError(
+            f"Training example must contain 'conversations' or 'messages', got keys: {list(example.keys())}"
+        )
+
+    if not messages:
+        raise ValueError("Training example contains an empty message list")
+
+    return messages
+
+
+def _verify_aligned_prefix(
+    prefix_ids: list[int],
+    full_ids: list[int],
+    prefix_msgs: list[dict],
+    full_msgs: list[dict],
+    prefix_gen_prompt: bool,
+    full_gen_prompt: bool,
+    tokenizer,
+    turn_idx: int,
+    expected_content: Optional[str] = None,
+) -> int:
+    """Return the verified token boundary where prefix_ids meets full_ids.
+
+    Fast path: if prefix_ids is an exact token prefix of full_ids, returns
+    len(prefix_ids) without extra template calls.
+
+    Slow path (token boundary merge, e.g. BPE/SentencePiece merging a trailing
+    template space/newline with the first token of the next turn): permits a
+    pullback of at most 2 tokens ONLY when string-level template rendering is
+    strictly prefix-monotonic (full_str.startswith(prefix_str)) and, when
+    expected_content is given, the continuation begins with expected_content.
+    Otherwise raises ValueError to prevent silent prompt leakage or dropped turns.
+    """
+    common = _common_prefix_len(prefix_ids, full_ids)
+    if common == len(prefix_ids):
+        return common
+
+    if len(prefix_ids) - common <= 2:
+        prefix_str = tokenizer.apply_chat_template(
+            prefix_msgs,
+            tokenize=False,
+            add_generation_prompt=prefix_gen_prompt,
+        )
+        full_str = tokenizer.apply_chat_template(
+            full_msgs,
+            tokenize=False,
+            add_generation_prompt=full_gen_prompt,
+        )
+        if isinstance(prefix_str, str) and isinstance(full_str, str) and full_str.startswith(prefix_str):
+            if expected_content is None:
+                return common
+            tail = full_str[len(prefix_str):]
+            trimmed = expected_content.strip()
+            if (
+                tail.startswith(expected_content)
+                or (trimmed and tail.startswith(trimmed))
+                or (trimmed and tail.lstrip(" ").startswith(trimmed))
+            ):
+                return common
+
+    raise ValueError(
+        f"Chat template diverged between prefix (len={len(prefix_ids)}) and "
+        f"extended conversation (common prefix={common}) at turn {turn_idx}. "
+        "Refusing to silently misalign loss masks. (Note: some templates such as "
+        "Mistral v0.3 drop separate 'system' messages when assistant turns follow, "
+        "and some reasoning templates alter non-final turns.)"
+    )
+
+
+def tokenize_for_sft(
+    example: dict,
+    tokenizer,
+    max_seq_length: Optional[int],
+    completion_only_loss: bool = True,
+) -> dict:
+    """Tokenize a ShareGPT/ChatML example for SFT with optional response-only loss masking.
+
+    When completion_only_loss is True (default), all non-assistant tokens (system
+    prompt, conversation context, chat template markers) are masked with
+    IGNORE_INDEX (-100) in ``labels`` so cross-entropy loss is computed strictly
+    on assistant response tokens (including the assistant turn's EOS token).
+
+    Uses tokenizer.apply_chat_template(tokenize=True) directly so BOS/EOS
+    handling matches the model's native chat template without string-matching
+    heuristics or double-BOS bugs.
+    """
+    if max_seq_length is not None and max_seq_length <= 0:
+        raise ValueError(f"max_seq_length must be positive or None, got {max_seq_length}")
+
+    messages = extract_chat_messages(example)
+
+    full_ids = _as_token_id_list(
+        tokenizer.apply_chat_template(
+            messages,
+            tokenize=True,
+            add_generation_prompt=False,
+        )
+    )
+
+    if not completion_only_loss:
+        labels = list(full_ids)
+    else:
+        labels = [IGNORE_INDEX] * len(full_ids)
+        last_idx = len(messages) - 1
+        for idx, msg in enumerate(messages):
+            if msg["role"] != "assistant":
+                continue
+
+            prefix_before = _as_token_id_list(
+                tokenizer.apply_chat_template(
+                    messages[:idx],
+                    tokenize=True,
+                    add_generation_prompt=True,
+                )
+            )
+            if idx == last_idx:
+                prefix_through = full_ids
+                end = len(full_ids)
+            else:
+                prefix_through = _as_token_id_list(
+                    tokenizer.apply_chat_template(
+                        messages[: idx + 1],
+                        tokenize=True,
+                        add_generation_prompt=False,
+                    )
+                )
+                end = _verify_aligned_prefix(
+                    prefix_ids=prefix_through,
+                    full_ids=full_ids,
+                    prefix_msgs=messages[: idx + 1],
+                    full_msgs=messages,
+                    prefix_gen_prompt=False,
+                    full_gen_prompt=False,
+                    tokenizer=tokenizer,
+                    turn_idx=idx,
+                )
+
+            start = _verify_aligned_prefix(
+                prefix_ids=prefix_before,
+                full_ids=prefix_through,
+                prefix_msgs=messages[:idx],
+                full_msgs=messages[: idx + 1],
+                prefix_gen_prompt=True,
+                full_gen_prompt=False,
+                tokenizer=tokenizer,
+                turn_idx=idx,
+                expected_content=msg["content"],
+            )
+            labels[start:end] = full_ids[start:end]
+
+    if max_seq_length is not None and len(full_ids) > max_seq_length:
+        full_ids = full_ids[:max_seq_length]
+        labels = labels[:max_seq_length]
+
+    return {
+        "input_ids": full_ids,
+        "attention_mask": [1] * len(full_ids),
+        "labels": labels,
+    }
