@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Moonbot</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { color-scheme: dark; --page: #1a1b1f; --side: #2b2d31; --chat: #313338; --hover: #3a3c42; --line: #232428;
+  --ink: #dfe1e5; --bright: #f4f5f7; --dim: #a3a8b1; --blurple: #5865f2; --gold: #f0cd76; }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.375 "gg sans", "Noto Sans", "Helvetica Neue", Helvetica, Arial, sans-serif; }
+.wrap { max-width: 1080px; margin: 0 auto; padding: 32px 16px 56px; }
+h1 { font-size: 28px; line-height: 1.15; margin: 0 0 6px; color: var(--bright); }
+.intro { margin: 0 0 24px; max-width: 70ch; }
+button { font: inherit; color: inherit; cursor: pointer; border: 0; }
+button:focus-visible { outline: 2px solid var(--gold); outline-offset: -2px; }
+
+.app { display: grid; grid-template-columns: 208px minmax(0, 1fr) 184px; height: min(720px, 85vh); min-height: 420px;
+  border-radius: 8px; overflow: hidden; background: var(--chat); }
+.side { background: var(--side); min-width: 0; overflow-y: auto; }
+.server { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 14px; font-weight: 600; color: var(--bright); border-bottom: 1px solid var(--line); }
+.side h2 { font-size: 13px; font-weight: 600; color: var(--dim); margin: 18px 16px 6px; }
+#channels { padding: 0 8px; display: grid; gap: 2px; }
+#channels button { display: flex; gap: 7px; width: 100%; padding: 6px 8px; border-radius: 4px; background: none; color: var(--dim); text-align: left; font-weight: 500; }
+#channels button::before, .head::before { content: "#"; color: var(--dim); font-size: 20px; line-height: 1.1; }
+#channels button:hover { background: var(--hover); color: var(--ink); }
+#channels [aria-pressed="true"] { background: #404249; color: var(--bright); }
+
+.main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.head { display: flex; align-items: center; gap: 8px; height: 48px; flex: none; padding: 0 16px; font-weight: 600; color: var(--bright); border-bottom: 1px solid var(--line); }
+#log { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 0 12px; }
+.msg { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 16px; padding: 2px 16px; }
+.msg:hover { background: #2e3035; } .msg.first { margin-top: 15px; }
+.face { grid-row: 1 / span 2; width: 40px; height: 40px; margin-top: 2px; }
+.face, .dot { border-radius: 50%; background: var(--c); color: #16171b; display: grid; place-items: center; font-weight: 600; flex: none; }
+.who { grid-column: 2; font-weight: 500; color: var(--c); }
+.body { grid-column: 2; overflow-wrap: anywhere; white-space: pre-wrap; }
+.tag { display: inline-block; margin-left: 6px; padding: 1px 5px; border-radius: 4px; background: var(--blurple); color: #fff; font-size: 12px; line-height: 1.3; vertical-align: 1px; }
+.moon { background: #141a2a; position: relative; overflow: hidden; }
+.moon::before { content: ""; position: absolute; inset: 18%; border-radius: 50%; box-shadow: inset 0.5em -0.15em 0 0 var(--gold); }
+.foot { flex: none; padding: 0 16px 6px; }
+.foot button { width: 100%; padding: 11px 16px; border-radius: 8px; background: #383a40; color: var(--ink); text-align: left; }
+.foot button:hover { background: #404249; }
+#typing { height: 24px; font-size: 14px; padding: 3px 2px 0; color: var(--ink); }
+
+#members { padding: 0 8px 12px; display: grid; gap: 2px; }
+#members div { display: flex; align-items: center; gap: 10px; padding: 5px 8px; color: var(--c); font-weight: 500; white-space: nowrap; }
+.dot { width: 32px; height: 32px; font-size: 14px; }
+.about { margin-top: 28px; max-width: 75ch; line-height: 1.5; } .about h2 { font-size: 18px; color: var(--bright); margin: 0 0 8px; }
+.about ul { margin: 0; padding-left: 20px; } .about li { margin-bottom: 6px; }
+
+@media (max-width: 900px) { .app { grid-template-columns: 184px minmax(0, 1fr); } .people { display: none; } }
+@media (max-width: 600px) {
+  .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .server, .side h2 { display: none; } #channels { display: flex; flex-wrap: wrap; padding: 8px; } #channels button { width: auto; }
+}
+</style></head><body><div class="wrap">
+<h1>Moonbot</h1>
+<p class="intro">A 7B language model fine-tuned on my Discord messages to chat like me. Here it takes my place in group chats with my friends.</p>
+<div class="app">
+  <nav class="side" aria-label="Conversations"><div class="server">Moonbot demo</div><h2>Text channels</h2><div id="channels"></div></nav>
+  <div class="main">
+    <div class="head" id="head"></div>
+    <div id="log" tabindex="0" aria-label="Messages"></div>
+    <div class="foot"><button id="play"></button><div id="typing"></div></div>
+  </div>
+  <aside class="side people" aria-label="Members"><h2 id="count"></h2><div id="members"></div></aside>
+</div>
+<div class="about"><h2>How these were made</h2><ul>
+<li>Every Moonbot message was written by the model. Each one was generated from the conversation above it, including the model's own earlier messages.</li>
+<li>The chats took place after the training data ends, so the model never trained on them.</li>
+<li>My friends' messages are paraphrased and their names are replaced with colors. The model read the original wording. Where Moonbot used a friend's name, the replacement is in [brackets].</li>
+<li>My friends were originally talking to me, not the model, so they don't react to what it says.</li>
+<li>I chose these conversations and edited them for privacy and flow.</li>
+</ul></div></div>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const chats = JSON.parse(document.getElementById("data").textContent);
+const COLORS = { Red: "#f47b70", Blue: "#7fb0ff", Green: "#6fcf8f", Orange: "#f5a55a", Purple: "#c39bf0", Yellow: "#ecd25c", Teal: "#58cfcf", Pink: "#f59ac6", Moonbot: "#f0cd76" };
+const $ = id => document.getElementById(id), log = $("log"), play = $("play");
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+const name = i => chats[i].title || "chat-" + (i + 1);
+const tint = (e, who) => { e.style.setProperty("--c", COLORS[who] || "#a3a8b1"); return e; };
+const avatar = (who, cls) => {
+  const bot = who === "Moonbot", a = el("span", cls + (bot ? " moon" : ""), bot ? "" : who[0]);
+  a.setAttribute("aria-hidden", "true");
+  if (!bot) tint(a, who);
+  return a;
+};
+let current = 0, run = 0, playing = false;
+
+function add(list, n) {
+  const m = list[n], first = !list[n - 1] || list[n - 1].speaker !== m.speaker;
+  const r = el("div", "msg" + (first ? " first" : ""));
+  if (first) {
+    const who = tint(el("div", "who", m.speaker), m.speaker);
+    if (m.speaker === "Moonbot") who.append(el("span", "tag", "AI"));
+    r.append(avatar(m.speaker, "face"), who);
+  }
+  r.append(el("div", "body", m.text));
+  log.append(r);
+}
+function idle() { playing = false; play.textContent = "Replay #" + name(current); $("typing").textContent = ""; }
+function show(i) {
+  run++; current = i; idle();
+  $("head").textContent = name(i);
+  log.replaceChildren(); chats[i].messages.forEach((_, n) => add(chats[i].messages, n)); log.scrollTop = 0;
+  [...$("channels").children].forEach((b, n) => b.setAttribute("aria-pressed", String(n === i)));
+  const people = [...new Set(["Moonbot", ...chats[i].messages.map(m => m.speaker)])];
+  $("count").textContent = "Members: " + people.length;
+  $("members").replaceChildren(...people.map(p => { const d = tint(el("div"), p); d.append(avatar(p, "dot"), p); return d; }));
+}
+async function replay() {
+  const id = ++run, list = chats[current].messages;
+  playing = true; play.textContent = "Show all messages"; log.replaceChildren();
+  for (let n = 0; n < list.length; n++) {
+    $("typing").textContent = list[n].speaker + " is typing…";
+    await new Promise(r => setTimeout(r, 500 + Math.min(list[n].text.length, 80) * 16));
+    if (id !== run) return;
+    add(list, n); log.scrollTop = log.scrollHeight;
+  }
+  idle();
+}
+chats.forEach((_, i) => { const b = el("button", "", name(i)); b.onclick = () => show(i); $("channels").append(b); });
+play.onclick = () => playing ? show(current) : replay();
+show(0);
+</script></body></html>

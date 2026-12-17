@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Showcase editor (private)</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root { color-scheme: light dark; --bg: light-dark(#f5f6f8, #191b1f); --line: light-dark(#d5d8de, #3a3e46);
+  --dim: light-dark(#5c6370, #a0a7b4); --card: light-dark(#fff, #23262c); --bot: light-dark(#eceafd, #35315a);
+  --warn: light-dark(#a4301f, #ff9d8c); }
+* { box-sizing: border-box; }
+body { font: 16px/1.5 system-ui, sans-serif; max-width: 1280px; margin: 0 auto; padding: 24px;
+  background: var(--bg); color: light-dark(#1d2026, #e8eaee); }
+h1 { font-size: 24px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 0; } h3 { font-size: 14px; margin: 0 0 8px; color: var(--dim); }
+p { margin: 0 0 6px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { padding: 4px 10px; cursor: pointer; }
+.bar { position: sticky; top: 0; z-index: 1; display: flex; gap: 16px; align-items: center; flex-wrap: wrap;
+  padding: 12px 0; background: var(--bg); border-bottom: 1px solid var(--line); margin-bottom: 20px; }
+section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin-bottom: 16px; }
+header, .tools { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+header label { margin-left: auto; cursor: pointer; }
+.tools input { width: 150px; padding: 4px 8px; }
+.cols { display: grid; grid-template-columns: 3fr 2fr; gap: 24px; } .cols > div { min-width: 0; }
+@media (max-width: 800px) { .cols { grid-template-columns: 1fr; } }
+.row { display: grid; grid-template-columns: 104px 1fr auto; gap: 8px; align-items: start; padding: 4px; border-radius: 4px; }
+.row.bot { background: var(--bot); }
+.row select { padding: 4px 2px; width: 100%; }
+.row textarea { width: 100%; resize: none; overflow: hidden; padding: 4px 8px; border: 1px solid var(--line);
+  border-radius: 4px; background: transparent; }
+.row .acts { display: flex; gap: 2px; } .row .acts button { padding: 4px 8px; }
+.row .warn { grid-column: 2 / -1; } .warn { color: var(--warn); font-size: 14px; } .warn:empty { display: none; }
+.raw { color: var(--dim); overflow-wrap: anywhere; white-space: pre-wrap; } .raw .bot { background: var(--bot); border-radius: 4px; }
+</style></head><body>
+<h1>Showcase editor</h1>
+<p>Private: the right-hand column has raw messages. Warnings update as you type, but they can't spot real first names, in-jokes or recognizable stories.</p>
+<div class="bar"><button id="save">Download picks</button><span id="count"></span><span id="status" role="status"></span></div>
+<main></main>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+const DATA = JSON.parse(document.getElementById("data").textContent);
+const KEY = "moonbot-editor-" + DATA.key;
+const SPEAKERS = ["Moonbot", ...DATA.colors];
+const copy = x => JSON.parse(JSON.stringify(x));
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+const status = t => document.getElementById("status").textContent = t;
+
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch { status("Autosave is unavailable. Download before closing."); }
+const state = DATA.conversations.map(c => saved[c.id] || { keep: false, lines: copy(c.lines) });
+const undo = state.map(() => []);
+
+function persist() {
+  document.getElementById("count").textContent = state.filter(s => s.keep).length + " picked";
+  try {
+    localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(DATA.conversations.map((c, i) => [c.id, state[i]]))));
+    status("Edits saved in this browser");
+  } catch { status("Autosave is unavailable. Download before closing."); }
+}
+
+// Privacy checks, mirroring build_showcase.py
+const words = t => t.toLowerCase().match(/[a-z0-9']+/g) || [];
+const grams = t => { const w = words(t); const n = DATA.ngram; return w.slice(n - 1).map((_, i) => w.slice(i, i + n).join(" ")); };
+const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const nameRe = n => new RegExp("(?<![\\p{L}\\p{N}_])" + esc(n) + "(?![\\p{L}\\p{N}_])", "giu");
+const NAMES = DATA.names.map(nameRe);
+const sources = DATA.conversations.map(c => new Set(c.raw.filter(m => !m.me).flatMap(m => grams(m.text))));
+const rawLines = DATA.conversations.map(c => new Set(c.raw.filter(m => !m.me).map(m => words(m.text)).filter(w => w.length > 2).map(w => w.join(" "))));
+function check(i, line) {
+  const out = [];
+  if (!line.text.trim()) out.push("Empty");
+  if (NAMES.some(r => { r.lastIndex = 0; return r.test(line.text); })) out.push("Contains a real username or part of one");
+  if (grams(line.text).some(g => sources[i].has(g)) || rawLines[i].has(words(line.text).join(" "))) out.push("Copies a friend's raw message");
+  if (/https?:|www\.|<[@#:]|\d{5,}/.test(line.text) || (line.text.match(/@\w+/g) || []).some(m => !["everyone", "here", "Moon", ...DATA.colors].includes(m.slice(1)))) out.push("Contains a link, mention or ID");
+  if (line.memorized) out.push("Repeats someone's training message");
+  return out.join(". ");
+}
+
+function render(i) {
+  const c = DATA.conversations[i], s = state[i];
+  const change = fn => { undo[i].push(copy(s.lines)); fn(); persist(); render(i); };
+  const rows = s.lines.map((line, n) => {
+    const warn = el("div", { className: "warn", textContent: check(i, line) });
+    const pick = el("select", { ariaLabel: "Speaker" }, ...SPEAKERS.map(x => el("option", { value: x, textContent: x })));
+    pick.value = line.speaker;
+    pick.onchange = () => change(() => { line.speaker = pick.value; });
+    const text = el("textarea", { value: line.text, rows: 1, ariaLabel: "Message" });
+    const fit = () => { text.style.height = "auto"; text.style.height = text.scrollHeight + 2 + "px"; };
+    requestAnimationFrame(fit);
+    let before = null;
+    text.onfocus = () => { before = copy(s.lines); };
+    text.oninput = () => {
+      if (before) { undo[i].push(before); before = null; undoBtn.disabled = false; }
+      line.text = text.value; line.edited = true; line.memorized = false;
+      warn.textContent = check(i, line); summary(); fit(); persist();
+    };
+    const btn = (label, title, fn, off) => el("button", { textContent: label, title, ariaLabel: title, disabled: !!off, onclick: () => change(fn) });
+    return el("div", { className: "row" + (line.speaker === "Moonbot" ? " bot" : "") }, pick, text,
+      el("div", { className: "acts" },
+        btn("↑", "Move up", () => s.lines.splice(n - 1, 0, s.lines.splice(n, 1)[0]), n === 0),
+        btn("↓", "Move down", () => s.lines.splice(n + 1, 0, s.lines.splice(n, 1)[0]), n === s.lines.length - 1),
+        btn("+", "Add message below", () => s.lines.splice(n + 1, 0, { speaker: "Red", text: "", edited: true })),
+        btn("✕", "Delete message", () => s.lines.splice(n, 1))),
+      warn);
+  });
+  const note = el("span", { className: "warn" });
+  const summary = () => {
+    const bad = s.lines.filter(l => check(i, l)).length;
+    note.textContent = [bad ? bad + (bad === 1 ? " line needs" : " lines need") + " attention" : "", c.sensitive ? "Flagged sensitive" : ""].filter(Boolean).join(". ");
+  };
+  summary();
+  const keep = el("input", { type: "checkbox", checked: s.keep, onchange: () => { s.keep = keep.checked; persist(); } });
+  const find = el("input", { placeholder: "Find", ariaLabel: "Find" }), sub = el("input", { value: "Red", ariaLabel: "Replace with" });
+  const undoBtn = el("button", { textContent: "Undo", disabled: !undo[i].length, onclick: () => { s.lines = undo[i].pop(); persist(); render(i); } });
+  const card = el("section", {},
+    el("header", {}, el("h2", { textContent: "Conversation " + c.id }), note, el("label", {}, keep, " Keep")),
+    el("div", { className: "tools" }, find, sub,
+      el("button", { textContent: "Replace all", onclick: () => { if (find.value) change(() => {
+        const r = new RegExp(esc(find.value), "gi"); s.lines.forEach(l => { l.text = l.text.replace(r, () => sub.value); }); }); } }),
+      undoBtn,
+      el("button", { textContent: "Reset", onclick: () => change(() => { s.lines = copy(c.lines); }) })),
+    el("div", { className: "cols" },
+      el("div", {}, el("h3", { textContent: "Showcase version" }), ...rows,
+        ...(s.lines.length ? [] : [el("button", { textContent: "Add message", onclick: () => change(() => s.lines.push({ speaker: "Red", text: "", edited: true })) })])),
+      el("div", { className: "raw" }, el("h3", { textContent: "What really happened (private)" }),
+        ...c.raw.map(m => el("p", { className: m.me ? "bot" : "" }, el("b", { textContent: m.author + ": " }), m.text)))));
+  const main = document.querySelector("main");
+  main.children[i] ? main.children[i].replaceWith(card) : main.append(card);
+}
+state.forEach((_, i) => render(i));
+persist();
+
+document.getElementById("save").onclick = () => {
+  const picked = DATA.conversations.map((c, i) => ({ c, i })).filter(({ i }) => state[i].keep);
+  const bad = picked.filter(({ i }) => state[i].lines.some(l => check(i, l))).map(({ c }) => c.id);
+  if (!picked.length) return status("Tick Keep on at least one conversation first");
+  if (bad.length && !confirm("Conversations with warnings: " + bad.join(", ") + ". Download anyway?")) return;
+  const out = picked.map(({ c, i }) => ({ id: c.id, messages: state[i].lines.map(l => ({
+    speaker: l.speaker, text: l.text.trim(), ...(l.speaker === "Moonbot" && l.edited ? { edited: true } : {}) })) }));
+  const a = el("a", { href: URL.createObjectURL(new Blob([JSON.stringify(out, null, 2)], { type: "application/json" })), download: "rollout_picks.json" });
+  a.click();
+};
+</script></body></html>
