@@ -1,0 +1,30 @@
+{
+  "defaults": {
+    "model": "mistral-7b",
+    "epochs": 2,
+    "lora_r": 16,
+    "lora_alpha": 16,
+    "batch_size": 4,
+    "grad_accum": 4,
+    "lr": 0.0002,
+    "completion_only_loss": true,
+    "unseen_eval_dir": "exports/unseen_exports",
+    "merge": false,
+    "export_gguf": false
+  },
+  "runs": [
+    {
+      "name": "col-reply-anchored-max-fit",
+      "config": "configs/reply_anchored_max_fit.json"
+    },
+    {
+      "name": "col-reply-anchored-max-fit-lr1e4",
+      "config": "configs/reply_anchored_max_fit.json",
+      "lr": 0.0001
+    },
+    {
+      "name": "col-burst120-nextsep",
+      "config": "configs/reply_anchored_max_fit_burst120_nextsep.json"
+    }
+  ]
+}

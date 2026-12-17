@@ -375,3 +375,74 @@ class TestTrainerLossOracle:
             raw, tok, max_seq_length=2, completion_only_loss=True
         )
         assert len(filtered_comp) == 0
+
+    def test_evaluate_trainer_recovers_from_unsloth_for_inference_state(self, monkeypatch):
+        """Regression test for Unsloth post-train eval bug: prepare_for_training_mode
+        calls model.for_inference() when trainer.train() exits, silently mutating
+        tokenizer.padding_side='left' and setting _flag_for_generation=True.
+
+        evaluate_trainer() must restore right-padding and training-compatible forward
+        mode before running trainer.evaluate() so post-train eval and unseen eval match
+        the exact CE oracle.
+        """
+        monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", "1")
+        tok = _load_mistral_tokenizer()
+        ds = _make_short_discord_dataset(tok, completion_only_loss=True)
+        model = _tiny_causal_lm(len(tok))
+        oracle_loss, _ = _ground_truth_ce_oracle(model, ds)
+
+        # Simulate Unsloth's FastLanguageModel.for_inference() / for_training() hooks
+        # and the exact post-trainer.train() state left by prepare_for_training_mode.
+        for_training_calls = []
+
+        def _fake_for_training(use_gradient_checkpointing=True):
+            for_training_calls.append(use_gradient_checkpointing)
+            tok.padding_side = "right"
+            if hasattr(model, "_flag_for_generation"):
+                delattr(model, "_flag_for_generation")
+            model.train()
+
+        model.for_training = _fake_for_training
+        model._flag_for_generation = True
+        tok.padding_side = "left"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            args = SFTConfig(
+                output_dir=tmp,
+                per_device_train_batch_size=2,
+                per_device_eval_batch_size=len(ds),
+                max_steps=1,
+                max_length=128,
+                packing=False,
+                optim="adamw_torch",
+                report_to="none",
+                use_cpu=True,
+            )
+            trainer = train.build_sft_trainer(
+                model=model,
+                tokenizer=tok,
+                train_dataset=ds,
+                eval_dataset=ds,
+                training_args=args,
+            )
+            # Re-apply post-trainer.train() inference-mode mutation (SFTTrainer.__init__
+            # resets padding_side='right', while prepare_for_training_mode flips it to
+            # 'left' after trainer.train() finishes).
+            tok.padding_side = "left"
+            model._flag_for_generation = True
+            for_training_calls.clear()
+
+            eval_results = train.evaluate_trainer(trainer)
+            assert tok.padding_side == "right"
+            assert not hasattr(model, "_flag_for_generation")
+            assert for_training_calls == [False]
+            assert eval_results["eval_loss"] == pytest.approx(oracle_loss, rel=1e-5, abs=1e-5)
+
+            # Verify unseen eval path also recovers if inference mode was re-entered.
+            tok.padding_side = "left"
+            model._flag_for_generation = True
+            unseen_results = train.evaluate_trainer(trainer, eval_dataset=ds.select([0, 1]))
+            expected_sub, _ = _ground_truth_ce_oracle(model, ds.select([0, 1]))
+            assert tok.padding_side == "right"
+            assert not hasattr(model, "_flag_for_generation")
+            assert unseen_results["eval_loss"] == pytest.approx(expected_sub, rel=1e-5, abs=1e-5)

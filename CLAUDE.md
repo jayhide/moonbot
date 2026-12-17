@@ -12,6 +12,7 @@ moonbot/
 ├── convert_to_training_format.py  # Convert to ShareGPT/ChatML format
 ├── train.py                       # Unsloth QLoRA fine-tuning script
 ├── train_queue.py                 # Batch training queue runner
+├── eval_checkpoint.py             # Re-evaluate a saved checkpoint without training
 ├── inference.py                   # Test fine-tuned model
 ├── preview_discord.py             # Preview model on real Discord exports
 ├── webapp/                        # React + FastAPI dashboard
@@ -174,6 +175,14 @@ Queue file format (`example_queue.json`):
 ```
 
 Each run gets its own output directory (`output/<run-name>/`) with training data, config, and model. Results are saved to `output/queue_results.json`.
+
+### Re-evaluating a Checkpoint
+`eval_checkpoint.py` recomputes held-out `eval_loss` for a saved checkpoint without retraining. It rebuilds the run's original eval split and prints metrics only, never sample text.
+```bash
+poetry run python3 eval_checkpoint.py output/<run-name> --checkpoint checkpoint-1360 \
+    --out output/eval_checks/<name>.json
+```
+Any eval that runs after `trainer.train()` must go through `train.evaluate_trainer()`, not `trainer.evaluate()`: Unsloth leaves the model in left-padded inference mode, which inflates the loss.
 
 ### Step 4: Preview on Real Conversations
 ```bash

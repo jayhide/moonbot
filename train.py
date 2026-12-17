@@ -3,6 +3,7 @@
 
 import unsloth  # noqa: F401  # Must be imported before transformers
 import argparse
+import gc
 import json
 import math
 import shutil
@@ -345,7 +346,7 @@ def run_unseen_eval(
         return {"unseen_eval_loss": None, "unseen_perplexity": None, "unseen_eval_samples": 0}
 
     # Step 5: Evaluate
-    eval_results = trainer.evaluate(eval_dataset=unseen_dataset)
+    eval_results = evaluate_trainer(trainer, eval_dataset=unseen_dataset)
     unseen_loss = eval_results.get("eval_loss")
     unseen_ppl = math.exp(unseen_loss) if unseen_loss is not None else None
 
@@ -403,6 +404,30 @@ def build_sft_trainer(
     )
 
 
+def evaluate_trainer(trainer, eval_dataset=None) -> dict:
+    """Run trainer.evaluate() safely after Unsloth's post-train for_inference() switch.
+
+    Unsloth's prepare_for_training_mode wrapper calls model.for_inference() when
+    trainer.train() returns, which mutates tokenizer.padding_side = "left" and sets
+    _flag_for_generation = True. Evaluating with DataCollatorForSeq2Seq under
+    left-padding + generation mode corrupts post-train eval_loss / unseen_eval_loss:
+    on a real Mistral 7B checkpoint it reported 3.061 where mid-training eval (and
+    this function) give 2.700. See eval_checkpoint.py to reproduce.
+    """
+    model = getattr(trainer, "model", None)
+    if model is not None and hasattr(model, "for_training"):
+        model.for_training(use_gradient_checkpointing=False)
+
+    for tok in (
+        getattr(trainer, "processing_class", None),
+        getattr(getattr(trainer, "data_collator", None), "tokenizer", None),
+    ):
+        if tok is not None and hasattr(tok, "padding_side"):
+            tok.padding_side = "right"
+
+    return trainer.evaluate(eval_dataset=eval_dataset)
+
+
 def run_training(config: TrainingConfig) -> TrainingResult:
     """Run a full training pipeline.
 
@@ -416,6 +441,9 @@ def run_training(config: TrainingConfig) -> TrainingResult:
     from unsloth import FastLanguageModel
     from trl import SFTConfig
 
+    model = None
+    tokenizer = None
+    trainer = None
     try:
         # Validate paths
         if not config.data.exists():
@@ -629,8 +657,24 @@ def run_training(config: TrainingConfig) -> TrainingResult:
         tail_loss = sum(tail_losses) / len(tail_losses) if tail_losses else None
         avg_loss = sum(e["loss"] for e in log_entries) / len(log_entries) if log_entries else trainer_stats.training_loss
 
-        # Evaluate on held-out validation set
-        eval_results = trainer.evaluate()
+        # Save adapter before the final evals so a crash there cannot lose it
+        adapter_path = config.output_dir / "adapter"
+        print(f"\nSaving LoRA adapter to {adapter_path}...")
+        model.save_pretrained(str(adapter_path))
+        tokenizer.save_pretrained(str(adapter_path))
+
+        # Copy model config from training data directory to adapter directory
+        source_config = config.data.parent / CONFIG_FILENAME
+        if source_config.exists():
+            dest_config = adapter_path / CONFIG_FILENAME
+            shutil.copy2(source_config, dest_config)
+            print(f"Copied model config to {dest_config}")
+        else:
+            print(f"Warning: No {CONFIG_FILENAME} found in {config.data.parent}")
+
+        # Evaluate on held-out validation set (restores right-padding after Unsloth's
+        # post-train for_inference() switch so eval matches mid-training eval)
+        eval_results = evaluate_trainer(trainer)
         eval_loss = eval_results.get("eval_loss")
         eval_samples_count = len(eval_dataset)
 
@@ -674,21 +718,6 @@ def run_training(config: TrainingConfig) -> TrainingResult:
             if unseen_eval_loss is not None:
                 print(f"Unseen eval loss: {unseen_eval_loss:.4f} ({unseen_eval_samples} samples)")
                 print(f"Unseen perplexity: {unseen_perplexity_val:.2f}")
-
-        # Save adapter
-        adapter_path = config.output_dir / "adapter"
-        print(f"\nSaving LoRA adapter to {adapter_path}...")
-        model.save_pretrained(str(adapter_path))
-        tokenizer.save_pretrained(str(adapter_path))
-
-        # Copy model config from training data directory to adapter directory
-        source_config = config.data.parent / CONFIG_FILENAME
-        if source_config.exists():
-            dest_config = adapter_path / CONFIG_FILENAME
-            shutil.copy2(source_config, dest_config)
-            print(f"Copied model config to {dest_config}")
-        else:
-            print(f"Warning: No {CONFIG_FILENAME} found in {config.data.parent}")
 
         # Merge weights if requested
         if config.merge:
@@ -778,6 +807,15 @@ def run_training(config: TrainingConfig) -> TrainingResult:
             success=False,
             error=str(e),
         )
+    finally:
+        # Release GPU allocations between sequential runs in train_queue.py
+        del trainer, model, tokenizer
+        gc.collect()
+        if torch.cuda.is_available():
+            try:
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
 
 
 def main():
