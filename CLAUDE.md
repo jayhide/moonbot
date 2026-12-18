@@ -13,6 +13,8 @@ moonbot/
 ├── train.py                       # Unsloth QLoRA fine-tuning script
 ├── train_queue.py                 # Batch training queue runner
 ├── eval_checkpoint.py             # Re-evaluate a saved checkpoint without training
+├── eval_style.py                  # Compare generated replies with the user's real style
+├── ROADMAP.md                     # Known weak points, planned improvements, results log
 ├── inference.py                   # Test fine-tuned model
 ├── preview_discord.py             # Preview model on real Discord exports
 ├── webapp/                        # React + FastAPI dashboard
@@ -183,6 +185,32 @@ poetry run python3 eval_checkpoint.py output/<run-name> --checkpoint checkpoint-
     --out output/eval_checks/<name>.json
 ```
 Any eval that runs after `trainer.train()` must go through `train.evaluate_trainer()`, not `trainer.evaluate()`: Unsloth leaves the model in left-padded inference mode, which inflates the loss.
+
+### Measuring Style (`eval_style.py`)
+Use this, not `eval_loss`, to compare how much models sound like the user.
+```bash
+# 1. Write one reply per held-out conversation (GPU, ~2s each)
+poetry run python3 eval_style.py generate output/<run>/model/adapter --label <name> \
+    [--temperature 1.0 --top-p 1.0 --min-p 0.05 --repetition-penalty 1.0] [--no-adapter]
+# 2. Score every file in output/style_eval/ (CPU)
+poetry run python3 eval_style.py score
+```
+`score` reports a real-vs-generated detector (AUC near 0.5 is best) and a user-vs-friends
+yardstick (a small gap from real replies is best), after running known-case controls. Model
+differences smaller than the real-vs-real range are noise. It doesn't check whether replies
+make sense. Generated files contain private messages and stay in `output/`; `score` prints
+aggregates only.
+
+`score` also prints a habits table (reply length, very short replies, repeats, period endings,
+capitals) next to the user's real figures. Read it alongside the AUCs: two settings can score
+the same while failing in opposite ways. `generate` resumes an interrupted run when rerun with
+the same settings, and `--seed` repeats a run to check that a difference isn't luck (seeds move
+an AUC by about 0.02).
+
+Sampling findings so far (details in `ROADMAP.md`): temperature 1.0 beats 0.7 on every seed, so
+the bot's adapter config uses it. Keep `repetition_penalty` at 1.1: lowering it restores reply
+length but adds sentence-final periods, which the detectors catch. `min_p` has no measurable
+effect. Preset configs in `configs/` still default to temperature 0.7.
 
 ### Step 4: Preview on Real Conversations
 ```bash

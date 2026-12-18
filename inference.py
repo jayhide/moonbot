@@ -248,6 +248,7 @@ def generate_response(
     top_p: Optional[float] = None,
     repetition_penalty: Optional[float] = None,
     model_config: Optional[ModelConfig] = None,
+    min_p: Optional[float] = None,
 ) -> InferenceResult:
     """Generate a response given a PreparedSample.
 
@@ -260,6 +261,8 @@ def generate_response(
         top_p: Nucleus sampling parameter (uses config default if None)
         repetition_penalty: Penalty for repetition (uses config default if None)
         model_config: Model configuration (for default generation params only)
+        min_p: Drop tokens below this fraction of the top token's probability
+            (uses config default if None; 0 = disabled)
 
     Returns:
         InferenceResult with generated response text and the rendered prompt
@@ -272,6 +275,7 @@ def generate_response(
     temperature = temperature if temperature is not None else model_config.temperature
     top_p = top_p if top_p is not None else model_config.top_p
     repetition_penalty = repetition_penalty if repetition_penalty is not None else model_config.repetition_penalty
+    min_p = min_p if min_p is not None else model_config.min_p
 
     # Use the pre-rendered prompt from PreparedSample
     messages = [{"role": "user", "content": prepared.prompt}]
@@ -282,7 +286,11 @@ def generate_response(
         add_generation_prompt=True
     )
 
-    inputs = tokenizer(prompt, return_tensors="pt").to(model.device)
+    # The chat template already adds the BOS token; adding it again would give the
+    # model a prompt it never saw in training.
+    inputs = tokenizer(
+        prompt, return_tensors="pt", add_special_tokens=False
+    ).to(model.device)
 
     with torch.no_grad():
         outputs = model.generate(
@@ -291,6 +299,7 @@ def generate_response(
             temperature=temperature,
             top_p=top_p,
             repetition_penalty=repetition_penalty,
+            min_p=min_p if min_p > 0 else None,
             do_sample=True,
             pad_token_id=tokenizer.eos_token_id,
         )

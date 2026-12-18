@@ -108,6 +108,7 @@ Key constants:
   "max_tokens": 256,
   "top_p": 0.9,
   "repetition_penalty": 1.1,
+  "min_p": 0.0,
   "burst_window_seconds": null,
   "burst_separator": "\n",
   "early_stopping_patience": 3,

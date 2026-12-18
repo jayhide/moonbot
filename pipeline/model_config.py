@@ -77,6 +77,7 @@ class ModelConfig:
     max_tokens: int = 256
     top_p: float = 0.9
     repetition_penalty: float = 1.1
+    min_p: float = 0.0  # Drop tokens below this fraction of the top token's probability (0 = off)
 
     # Consecutive post grouping: merge bursts of target-user messages into one sample.
     # None = no grouping (backward compat). 120 = recommended (captures 89% of gaps).
